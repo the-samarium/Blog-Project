@@ -5,11 +5,11 @@ import morgan from 'morgan';
 import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
 import User from './Models/User.js';
+import Blog from './Models/Blog.js';
 import bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 
-
-dotenv.config();
+const jwtSecret = 'your-super-secret-key-that-is-long-and-random';
 
 mongoose.connect('mongodb://127.0.0.1:27017/Blog2?directConnection=true&serverSelectionTimeoutMS=2000&appName=mongosh+2.5.5')
 .then(()=>console.log("Connected to MongoDB"))
@@ -18,7 +18,7 @@ const app = express();
 
 // Middleware
 app.use(cors({
-  origin: 'http://localhost:5173', // Your React app URL
+  origin: 'http://localhost:5173', //  React app URL
   credentials: true // Allow cookies
 }));
 app.use(express.json());
@@ -88,14 +88,14 @@ app.post('/login', async (req, res) => {
         // Generate JWT
         const token = jwt.sign(
             { name: user.name, id: user._id },
-            process.env.JWT_SECRET || 'your-secret-key',
+            jwtSecret,
             { expiresIn: '1h' }
         );
 
         // Send cookie
         res.cookie('token', token, {
-            httpOnly: true,     // Prevents JS access
-            secure: false,      // Allow HTTP for localhost
+            httpOnly: true,
+            secure: false,      
             sameSite: 'lax',    // Allow cross-site for development
             maxAge: 60 * 60 * 1000, // 1 hour
             path: '/'           // Available on all paths
@@ -115,6 +115,141 @@ app.post('/login', async (req, res) => {
     } catch (error) {
         console.error('Login error:', error);
         res.status(500).json({ error: 'Login failed' });
+    }
+});
+
+app.get('/profile', (req, res) => {
+    const { token } = req.cookies;
+    if (token) {
+        jwt.verify(token, jwtSecret, {}, (err, userData) => {
+            if (err) {
+                // Token is invalid or expired
+                return res.status(401).json({ error: 'Invalid token' });
+            }
+            // Token is valid, send back user data from the token
+            res.json(userData);
+        });
+    } else {
+        // No token, user is not logged in
+        res.status(401).json({ error: 'Not authenticated' });
+    }
+});
+
+app.post('/logout', (req, res) => {
+    res.cookie('token', '', {
+        httpOnly: true,
+        expires: new Date(0), // Set expiry to a past date to effectively delete it
+        path: '/'
+    }).json('ok');
+});
+
+// Blog endpoints
+app.post('/blogs', async (req, res) => {
+    try {
+        const { token } = req.cookies;
+        if (!token) {
+            return res.status(401).json({ error: 'Not authenticated' });
+        }
+
+        // Verify token and get user data
+        const userData = jwt.verify(token, jwtSecret);
+        
+        const { title, content, category, status = 'published' } = req.body;
+
+        // Validate required fields
+        if (!title || !content || !category) {
+            return res.status(400).json({ error: 'Title, content, and category are required' });
+        }
+
+        // Create new blog post
+        const newBlog = await Blog.create({
+            title,
+            content,
+            category,
+            author: userData.id,
+            authorName: userData.name,
+            status,
+            // For now, we'll use a random image from the existing ones
+            image: `/Image${Math.floor(Math.random() * 5) + 1}.jpg`
+        });
+
+        console.log('Blog post created successfully:', newBlog);
+        res.status(201).json({
+            message: 'Blog post created successfully',
+            blog: newBlog
+        });
+
+    } catch (error) {
+        console.error('Error creating blog post:', error);
+        if (error.name === 'JsonWebTokenError') {
+            return res.status(401).json({ error: 'Invalid token' });
+        }
+        res.status(500).json({ error: 'Failed to create blog post' });
+    }
+});
+
+app.get('/blogs', async (req, res) => {
+    try {
+        const { status } = req.query;
+        let query = {};
+        
+        // If status is specified, filter by it, otherwise show only published posts
+        if (status) {
+            query.status = status;
+        } else {
+            query.status = 'published';
+        }
+
+        const blogs = await Blog.find(query)
+            .populate('author', 'name email')
+            .sort({ createdAt: -1 }); // Sort by newest first
+
+        res.json(blogs);
+
+    } catch (error) {
+        console.error('Error fetching blogs:', error);
+        res.status(500).json({ error: 'Failed to fetch blogs' });
+    }
+});
+
+app.get('/blogs/:id', async (req, res) => {
+    try {
+        const blog = await Blog.findById(req.params.id)
+            .populate('author', 'name email');
+        
+        if (!blog) {
+            return res.status(404).json({ error: 'Blog post not found' });
+        }
+
+        res.json(blog);
+
+    } catch (error) {
+        console.error('Error fetching blog:', error);
+        res.status(500).json({ error: 'Failed to fetch blog post' });
+    }
+});
+
+// Get user's own blogs (requires authentication)
+app.get('/my-blogs', async (req, res) => {
+    try {
+        const { token } = req.cookies;
+        if (!token) {
+            return res.status(401).json({ error: 'Not authenticated' });
+        }
+
+        const userData = jwt.verify(token, jwtSecret);
+        
+        const blogs = await Blog.find({ author: userData.id })
+            .sort({ createdAt: -1 });
+
+        res.json(blogs);
+
+    } catch (error) {
+        console.error('Error fetching user blogs:', error);
+        if (error.name === 'JsonWebTokenError') {
+            return res.status(401).json({ error: 'Invalid token' });
+        }
+        res.status(500).json({ error: 'Failed to fetch your blogs' });
     }
 });
 
